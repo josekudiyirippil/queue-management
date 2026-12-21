@@ -20,12 +20,14 @@ from flask import Flask
 
 from api import app_config as config
 from api.resources import API
+from api.services.notify_trace import install_trace
 
 
 def create_app(run_mode: str | None = None):
     """Return a configured Flask application."""
     app = Flask(__name__)
     app.config.from_object(config.get_named_config(run_mode))
+    install_trace(app)
     API.init_app(app)
     setup_jwt_manager(app)
 

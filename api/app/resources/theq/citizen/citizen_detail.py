@@ -24,6 +24,7 @@ from app.utilities.snowplow import SnowPlow
 from app.utilities.auth_util import Role, get_username
 from app.auth.auth import jwt
 from app.utilities.email import send_email, get_walkin_reminder_email_contents
+from app.utilities.queue_notification_trace import begin_trace, trace
 from app.utilities.sms import send_walkin_reminder_sms
 
 @api.route("/citizens/<int:id>/", methods=["GET", "PUT"])
@@ -65,6 +66,11 @@ class CitizenDetail(Resource):
                 return {'message': err.messages}, 422
         else:
             try:
+                begin_trace("manual_first" if json_data.get("is_first_reminder") else "manual_second")
+                trace("queue_candidate", sms=bool(citizen.notification_phone), email=bool(citizen.notification_email),
+                      reminder_flag=citizen.reminder_flag)
+                if not (citizen.notification_phone or citizen.notification_email):
+                    trace("queue_skipped", reason="no_contact")
                 office_obj = Office.find_by_id(citizen.office_id)
                 if (citizen.notification_phone):
                     sms_sent = False
@@ -82,6 +88,8 @@ class CitizenDetail(Resource):
                     email_sent = get_walkin_reminder_email_contents(citizen, office_obj)
                     if email_sent:
                         send_email(request.headers['Authorization'].replace('Bearer ', ''), *email_sent)
+                    else:
+                        trace("channel_skipped", channel="email", reason="invalid_email")
                     if (json_data.get('is_first_reminder', False)) and email_sent:
                         citizen.reminder_flag = 1
                         citizen.notification_sent_time = datetime.now(timezone.utc)

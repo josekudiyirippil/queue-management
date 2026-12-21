@@ -16,7 +16,7 @@ import json
 import re
 
 import requests
-from flask import current_app
+from flask import current_app, has_request_context
 
 request_timeout_seconds = 30
 
@@ -34,10 +34,18 @@ def send_email(token, subject, email, sender, html_body):
         'subject': subject,
         'to': email.split()
     }
-    response = requests.post(send_email_endpoint,
-                             headers={'Content-Type': 'application/json', 'Authorization': f'Bearer {token}'},
-                             json=payload,
-                             timeout=request_timeout_seconds)
+    options = {
+        "headers": {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        "json": payload,
+        "timeout": request_timeout_seconds,
+    }
+    if has_request_context():
+        from app.utilities.queue_notification_trace import post_notification
+
+        response = post_notification("email", send_email_endpoint, **options)
+    else:
+        # The stand-alone appointment job also imports this file.
+        response = requests.post(send_email_endpoint, **options)
     response.raise_for_status()
 
 

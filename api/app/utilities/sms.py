@@ -22,6 +22,7 @@ from flask import current_app
 from app.models.bookings import Appointment
 from app.models.theq import Office, PublicUser, Citizen
 from app.utilities.timezone_utils import get_timezone
+from app.utilities.queue_notification_trace import post_notification
 
 # Defining String constants to appease SonarQube
 app_json_const = 'application/json'
@@ -77,7 +78,7 @@ def send_walkin_spot_confirmation_sms(citizen: Citizen, url, token: str):
     if telephone:
         notifications_endpoint = current_app.config.get('NOTIFICATIONS_ENDPOINT')
         try:
-            requests.post(notifications_endpoint,
+            post_notification("sms", notifications_endpoint,
                           headers={'Content-Type': app_json_const, 'Authorization': f'Bearer {token}'},
                           json=[{
                               'user_telephone': telephone,
@@ -100,7 +101,7 @@ def send_walkin_reminder_sms(citizen: Citizen, office: Office, token: str):
         notifications_endpoint = current_app.config.get('NOTIFICATIONS_ENDPOINT')
         try:
             msg = "We’re ready! Please come inside and speak to a Service BC Representative"
-            requests.post(notifications_endpoint,
+            post_notification("sms", notifications_endpoint,
                           headers={'Content-Type': app_json_const, 'Authorization': f'Bearer {token}'},
                           json=[{
                               'user_telephone': telephone,

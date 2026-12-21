@@ -15,7 +15,6 @@ limitations under the License.'''
 import logging
 from datetime import datetime, timezone
 from flask import request
-from pprint import pprint
 from flask_restx import Resource
 from qsystem import api, api_call_with_retry, db, socketio, my_print, application
 from app.models.theq import Citizen, CSR, Office, ServiceReq, Period
@@ -25,6 +24,7 @@ from app.utilities.snowplow import SnowPlow
 from app.utilities.auth_util import Role, get_username
 from app.auth.auth import jwt
 from app.utilities.email import get_walkin_spot_confirmation_email_contents, send_email
+from app.utilities.queue_notification_trace import begin_trace, trace
 from app.utilities.sms import send_walkin_spot_confirmation_sms
 from sqlalchemy.orm import raiseload, joinedload
 from sqlalchemy.dialects import postgresql
@@ -38,6 +38,7 @@ class CitizenAddToQueue(Resource):
     @jwt.has_one_of_roles([Role.internal_user.value])
     @api_call_with_retry
     def post(self, id):
+        begin_trace("confirmation")
         csr = CSR.find_by_username(get_username())
 
         citizens = Citizen.query \
@@ -49,6 +50,7 @@ class CitizenAddToQueue(Resource):
         my_print("==> POST /citizens/" + str(citizen.citizen_id) + '/add_to_queue, Ticket: ' + citizen.ticket_number)
 
         if active_service_request is None:
+            trace("queue_skipped", reason="no_active_service")
             return {"message": "Citizen has no active service requests"}
 
         #  Figure out what Snowplow call to make.  Default is addtoqueue
@@ -60,7 +62,7 @@ class CitizenAddToQueue(Resource):
             elif active_period.ps.ps_name == "Being Served":
                 snowplow_call = "returntoqueue"
             else:
-                # Put in a Feedback Slack/Service now call here.
+                trace("queue_skipped", reason="invalid_period")
                 return {"message": "Invalid citizen/period state. "}
 
         active_service_request.add_to_queue(csr, snowplow_call)
@@ -69,6 +71,8 @@ class CitizenAddToQueue(Resource):
         active_service_request.sr_state_id = pending_service_state.sr_state_id
         # send walkin spot confirmation
         try:
+            trace("queue_candidate", sms=bool(citizen.notification_phone), email=bool(citizen.notification_email),
+                  reminder_flag=citizen.reminder_flag, has_sent_time=bool(citizen.notification_sent_time))
             if (citizen.notification_phone or citizen.notification_email) and not (citizen.reminder_flag) and not (citizen.notification_sent_time):
                 update_table = False
                 try:
@@ -83,8 +87,9 @@ class CitizenAddToQueue(Resource):
                     email_sent = False
                     if citizen.notification_email:
                         office_obj = Office.find_by_id(citizen.office_id)
-                        logging.info('Sending email for walk in spot confirmations to')
                         email_sent = get_walkin_spot_confirmation_email_contents(citizen, url, office_obj)
+                        if not email_sent:
+                            trace("channel_skipped", channel="email", reason="invalid_email")
                     # SMS  
                     sms_sent = False
                     if citizen.notification_phone:
@@ -95,12 +100,16 @@ class CitizenAddToQueue(Resource):
                     if sms_sent:
                         update_table = True
                 except Exception as exc:
-                    pprint(f'Error on token generation - {exc}')
+                    trace("queue_error", error_type=type(exc).__name__)
                     update_table = False
                 if update_table:
                     citizen.reminder_flag = 0
                     citizen.notification_sent_time = datetime.now(timezone.utc)
+            else:
+                reason = "existing_state" if citizen.reminder_flag or citizen.notification_sent_time else "no_contact"
+                trace("queue_skipped", reason=reason)
         except Exception as err:
+            trace("queue_error", error_type=type(err).__name__)
             logging.error('{}'.format(str(err)))
             logging.exception(err)
 

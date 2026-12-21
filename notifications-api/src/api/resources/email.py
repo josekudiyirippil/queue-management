@@ -18,6 +18,7 @@ from flask_restx import Namespace, Resource
 
 from api.auth.auth import jwt
 from api.services.email import get_email_service
+from api.services.notify_trace import event
 
 api = Namespace('notifications', description='API for Sending Service BC Notifications')
 
@@ -29,5 +30,7 @@ class EmailNotification(Resource):
     def post(self):
         """Send email notification."""
         email_payload = request.get_json(force=True)
-        get_email_service().send(email_payload)
+        service = get_email_service()
+        event("provider_selected", provider=type(service).__name__)
+        service.send(email_payload)
         return jsonify({})

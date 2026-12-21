@@ -1,47 +1,27 @@
 """Send SMS through Common Notify."""
 
-import logging
-
 from flask import current_app
 
-from ..notify_client import send_notification
+from ..notify_client import send_batch, send_notification
 from .sms_base_service import SmsBaseService
-
-LOGGER = logging.getLogger(__name__)
 
 
 class Notify(SmsBaseService):
     """Common Notify SMS provider."""
 
     def send(self, sms_payload):
-        sms_requests = (
-            sms_payload if isinstance(sms_payload, list) else [sms_payload]
-        )
+        sms_requests = sms_payload if isinstance(sms_payload, list) else [sms_payload]
 
-        for index, sms_request in enumerate(sms_requests, start=1):
-            try:
-                if not sms_request.get("user_telephone"):
-                    continue
+        def build_payload(item):
+            if not item.get("user_telephone"):
+                return None
+            return {
+                "phone_number": item["user_telephone"],
+                "template_id": current_app.config.get("NOTIFY_SMS_TEMPLATE_ID", ""),
+                "personalisation": {"sms_text": self._construct_sms_text(item)},
+            }
 
-                send_notification(
-                    "sms",
-                    {
-                        "phone_number": sms_request["user_telephone"],
-                        "template_id": current_app.config.get(
-                            "NOTIFY_SMS_TEMPLATE_ID", ""
-                        ),
-                        "personalisation": {
-                            "sms_text": self._construct_sms_text(sms_request),
-                        },
-                    },
-                )
-            except Exception:
-                LOGGER.exception(
-                    "Notify SMS failed for recipient %s of %s; "
-                    "continuing with remaining recipients",
-                    index,
-                    len(sms_requests),
-                )
+        send_batch("sms", sms_requests, build_payload, send_notification)
 
     @staticmethod
     def _construct_sms_text(sms_request):

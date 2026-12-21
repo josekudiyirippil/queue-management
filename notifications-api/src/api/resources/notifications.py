@@ -17,6 +17,7 @@ from flask import jsonify, request
 from flask_restx import Namespace, Resource
 
 from api.auth.auth import jwt
+from api.services.notify_trace import event
 from api.services.sms import get_sms_service
 
 api = Namespace('notifications', description='API for Sending Service BC Notifications')
@@ -30,5 +31,7 @@ class SmsNotification(Resource):
     def post(self):
         """Send notification."""
         sms_payload = request.get_json(force=True)
-        get_sms_service().send(sms_payload)
+        service = get_sms_service()
+        event("provider_selected", provider=type(service).__name__)
+        service.send(sms_payload)
         return jsonify({})

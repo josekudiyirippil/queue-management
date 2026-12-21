@@ -26,6 +26,7 @@ from app.utilities.snowplow import SnowPlow
 from app.utilities.auth_util import Role, has_any_role
 from app.auth.auth import jwt
 from app.utilities.email import send_email, get_walkin_reminder_email_contents
+from app.utilities.queue_notification_trace import begin_trace, trace
 from app.utilities.sms import send_walkin_reminder_sms
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import raiseload, joinedload, contains_eager
@@ -205,6 +206,7 @@ class SendLineReminderWalkin(Resource):
         try:
             result = []
             json_data = request.get_json()
+            begin_trace("automatic")
             previous_citizen_id = json_data.get('previous_citizen_id', False)
             if previous_citizen_id:
                 previous_citizen = Citizen.query.filter_by(citizen_id=previous_citizen_id).first()
@@ -224,10 +226,11 @@ class SendLineReminderWalkin(Resource):
                 res_list = tuple(booked_check_app + walkin_app)
                 # get the nth object in checkedin and walkin list
                 # bool checks for both False and 0
+                trace("queue_window", threshold=nth_line, queue_length=len(res_list))
                 nth_app = False
                 if nth_line and len(res_list) >= int(nth_line) and (int(nth_line) > 0):
                     # Check first n citizens in line
-                    for cit in res_list[:int(nth_line)]:
+                    for position, cit in enumerate(res_list[:int(nth_line)], 1):
                         nth_app = cit
                         if nth_app['citizen_id']:
                             citizen = Citizen.query \
@@ -235,6 +238,10 @@ class SendLineReminderWalkin(Resource):
                             .options(raiseload(Citizen.service_reqs),raiseload(Citizen.office),raiseload(Citizen.user),raiseload(Citizen.cs),raiseload(Citizen.counter)) \
                             .filter_by(citizen_id=nth_app['citizen_id']) \
                             .one() 
+                            trace("queue_candidate", position=position, sms=bool(citizen.notification_phone),
+                                  email=bool(citizen.notification_email), reminder_flag=citizen.reminder_flag,
+                                  already_automatic=bool(citizen.automatic_reminder_flag),
+                                  start_position=citizen.start_position)
                             if (not (citizen.automatic_reminder_flag) or (citizen.automatic_reminder_flag == 0)) and citizen.start_position and citizen.start_position >=int(nth_line):
                                 office_obj = Office.find_by_id(citizen.office_id)
                                 if citizen.notification_phone:
@@ -245,7 +252,14 @@ class SendLineReminderWalkin(Resource):
                                     citizen.automatic_reminder_flag = 1
                                 if citizen.automatic_reminder_flag == 1:
                                     db.session.add(citizen)
+                                else:
+                                    trace("queue_skipped", reason="no_contact")
+                            else:
+                                reason = "already_automatic" if citizen.automatic_reminder_flag else "start_position"
+                                trace("queue_skipped", reason=reason)
                     db.session.commit()
+                else:
+                    trace("queue_skipped", reason="threshold_disabled_or_not_reached")
                 result = self.citizen_schema.dump(previous_citizen)
             return {'citizen': result,
                     'errors': self.citizen_schema.validate(previous_citizen)}, 200
@@ -297,7 +311,8 @@ class SendLineReminderWalkin(Resource):
             validate_check = True
             # code/function call to send sms notification,
             if citizen.reminder_flag and (citizen.reminder_flag == 2):
-                validate_check =  False
+                trace("channel_skipped", channel="sms", reason="reminder_limit")
+                validate_check = False
             if validate_check:
                 sms_sent = send_walkin_reminder_sms(citizen, office_obj, request.headers['Authorization'].replace('Bearer ', ''))
                 if (sms_sent):
@@ -315,9 +330,12 @@ class SendLineReminderWalkin(Resource):
             email_sent = False
             validate_check = True
             if citizen.reminder_flag and (citizen.reminder_flag == 2):
-                validate_check =  False
+                trace("channel_skipped", channel="email", reason="reminder_limit")
+                validate_check = False
             if validate_check:
                 email_sent = get_walkin_reminder_email_contents(citizen, office_obj)
+                if not email_sent:
+                    trace("channel_skipped", channel="email", reason="invalid_email")
                 if email_sent:
                     send_email(request.headers['Authorization'].replace('Bearer ', ''), *email_sent)
                     flag_value = 1
